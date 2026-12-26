@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crisis Resource Allocation Engine — TRK-04</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #0b1110; color: #e8f5f1; padding: 16px; }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    button { background: #16a34a; color: #052e16; border: 0; padding: 10px 14px; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    button.alt { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .card { background: #121c1a; border: 1px solid #243833; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    .crit { border-color: #ef4444; }
+    .warn { border-color: #f59e0b; }
+    .ok { border-color: #22c55e; }
+    input[type="range"] { width: 100%; }
+    pre { background: #070b0a; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>Autonomous Crisis Resource Allocation Engine</h2>
+    <p style="color:#9ca3af;margin-top:-6px">BrainWave 2026 · TRK-04 · PS #1 (Mobile Zero-Build)</p>
+
+    <div class="row">
+      <button onclick="loadPreset('grid')">Grid Collapse</button>
+      <button class="alt" onclick="loadPreset('flare')">Solar Flare</button>
+      <button class="alt" onclick="copyReport()">Copy Strategy Report</button>
+    </div>
+
+    <div class="card">
+      <label>Threat Perimeter Multiplier: <strong id="multVal">1.00x</strong></label>
+      <input id="mult" type="range" min="0.6" max="1.5" step="0.05" value="1" oninput="render()" />
+    </div>
+
+    <div class="grid" id="pool"></div>
+    <div id="sectors" style="margin-top:12px"></div>
+
+    <div class="card">
+      <strong>Exportable Dispatch Summary</strong>
+      <pre id="report"></pre>
+    </div>
+  </div>
+
+  <script>
+    const PRESETS = {
+      grid: {
+        supplies: { medical: 120, water: 300, power: 240 },
+        sectors: [
+          { id: "SEC-A", name: "North Field Hospital", pop: 90, threat: 0.85, logistics: 0.9, demand: { medical: 75, water: 110, power: 120 } },
+          { id: "SEC-B", name: "East Bunker Ring", pop: 140, threat: 0.55, logistics: 0.75, demand: { medical: 55, water: 150, power: 90 } },
+          { id: "SEC-C", name: "South Transit Hub", pop: 80, threat: 0.95, logistics: 0.45, demand: { medical: 65, water: 120, power: 110 } },
+          { id: "SEC-D", name: "West Relay Outpost", pop: 50, threat: 0.3, logistics: 1.0, demand: { medical: 25, water: 70, power: 60 } }
+        ]
+      },
+      flare: {
+        supplies: { medical: 180, water: 260, power: 110 },
+        sectors: [
+          { id: "SEC-A", name: "North Field Hospital", pop: 90, threat: 0.7, logistics: 0.85, demand: { medical: 90, water: 100, power: 85 } },
+          { id: "SEC-B", name: "East Bunker Ring", pop: 140, threat: 0.4, logistics: 0.95, demand: { medical: 60, water: 130, power: 55 } },
+          { id: "SEC-C", name: "South Transit Hub", pop: 80, threat: 0.8, logistics: 0.6, demand: { medical: 50, water: 95, power: 40 } }
+        ]
+      }
+    };
+
+    let state = structuredClone(PRESETS.grid);
+
+    function loadPreset(key) {
+      state = structuredClone(PRESETS[key]);
+      document.getElementById("mult").value = 1;
+      render();
+    }
+
+    function solve() {
+      const mult = Number(document.getElementById("mult").value);
+      document.getElementById("multVal").textContent = mult.toFixed(2) + "x";
+      const pool = { ...state.supplies };
+      const ranked = state.sectors.map(s => {
+        const effThreat = Math.min(1, s.threat * mult);
+        const priority = Number((effThreat * 0.5 + (1 - s.logistics) * 0.25 + Math.min(s.pop / 150, 1) * 0.25).toFixed(3));
+        return { ...s, effThreat, priority, alloc: { medical: 0, water: 0, power: 0 } };
+      }).sort((a, b) => b.priority - a.priority);
+
+      const res = ["medical", "water", "power"];
+      for (const s of ranked) {
+        for (const r of res) {
+          const floor = Math.min(s.demand[r] * 0.4 * s.logistics, pool[r]);
+          s.alloc[r] += floor; pool[r] -= floor;
+        }
+      }
+      const pSum = ranked.reduce((a, b) => a + b.priority, 0) || 1;
+      for (const s of ranked) {
+        const share = s.priority / pSum;
+        for (const r of res) {
+          const rem = Math.max(0, s.demand[r] - s.alloc[r]);
+          const extra = Math.min(rem, pool[r] * share * 1.4, pool[r]);
+          s.alloc[r] += extra; pool[r] -= extra;
+        }
+        const pct = Math.round(res.reduce((acc, r) => acc + Math.min(1, s.alloc[r] / Math.max(1, s.demand[r])), 0) / 3 * 100);
+        s.pct = pct;
+        s.status = pct >= 75 ? "ok" : pct >= 45 ? "warn" : "crit";
+      }
+      return { ranked, pool };
+    }
+
+    function render() {
+      const { ranked, pool } = solve();
+      const avg = Math.round(ranked.reduce((a, b) => a + b.pct, 0) / ranked.length);
+      document.getElementById("pool").innerHTML = `
+        <div class="card"><strong>Avg Fulfillment</strong><div>${avg}%</div></div>
+        <div class="card"><strong>Reserve Left</strong><div>Med ${Math.round(pool.medical)} · H2O ${Math.round(pool.water)} · Pwr ${Math.round(pool.power)}</div></div>
+      `;
+      document.getElementById("sectors").innerHTML = ranked.map((s, idx) => `
+        <div class="card ${s.status}">
+          <div style="display:flex;justify-content:space-between">
+            <strong>${s.id} · ${s.name}</strong>
+            <span>${s.pct}% (P: ${s.priority})</span>
+          </div>
+          <div style="font-size:13px;color:#cbd5e1;margin:6px 0">
+            Med ${Math.round(s.alloc.medical)}/${s.demand.medical} · H2O ${Math.round(s.alloc.water)}/${s.demand.water} · Pwr ${Math.round(s.alloc.power)}/${s.demand.power}
+          </div>
+          <label style="font-size:12px">Threat: ${Math.round(s.effThreat * 100)}%</label>
+          <input type="range" min="0.1" max="1" step="0.05" value="${s.threat}" oninput="setThreat('${s.id}', this.value)" />
+        </div>
+      `).join("");
+
+      document.getElementById("report").textContent = ranked.map(s =>
+        `${s.id} [${s.status.toUpperCase()} ${s.pct}%]: Med ${Math.round(s.alloc.medical)}/${s.demand.medical}, H2O ${Math.round(s.alloc.water)}/${s.demand.water}, Pwr ${Math.round(s.alloc.power)}/${s.demand.power}`
+      ).join("\n");
+    }
+
+    function setThreat(id, val) {
+      const target = state.sectors.find(s => s.id === id);
+      if (target) { target.threat = Number(val); render(); }
+    }
+
+    function copyReport() {
+      navigator.clipboard.writeText(document.getElementById("report").textContent);
+    }
+
+    render();
+  </script>
+</body>
+</html>
